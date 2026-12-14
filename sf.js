@@ -329,166 +329,73 @@
     bd.appendChild(overlay);
   }
 
-  // ============ AUTO-PLAY: MULTIPLE METHODS ============
+  // ============ AUTO-PLAY ============
+  // Uses clean click-on-square approach.
+  // Chess.com highlights valid target squares after selecting a piece.
+  // We click the source piece element, wait, then click the target square highlight.
 
-  // Method 1: Chess.com internal board API
-  function tryInternalAPI(uci) {
-    try {
-      // chess-board web component exposes game object
-      var cb = document.querySelector('chess-board,wc-chess-board');
-      if (cb && cb.game && cb.game.move) {
-        cb.game.move(uci);
-        return true;
-      }
-      if (cb && cb.game && cb.game.makeMove) {
-        cb.game.makeMove(uci);
-        return true;
-      }
-    } catch(e) {}
+  var playLock = false; // prevents observer from interfering during auto-play
 
-    // Try the board controller
-    try {
-      var ctrl = document.querySelector('.board-layout-main');
-      if (ctrl) {
-        var keys = Object.keys(ctrl);
-        for (var i = 0; i < keys.length; i++) {
-          var v = ctrl[keys[i]];
-          if (v && v.game && v.game.move) {
-            v.game.move(uci);
-            return true;
-          }
-        }
-      }
-    } catch(e) {}
-
-    // Try window.game
-    try {
-      if (window.game && window.game.move) {
-        window.game.move(uci);
-        return true;
-      }
-    } catch(e) {}
-
-    return false;
-  }
-
-  // Method 2: Input API — trigger chess.com's onDrop handler via drag events
-  function tryDragPlay(uci, bd) {
-    try {
-      var flipped = bd.classList.contains('flipped') ? 1 : 0;
-      var w = bd.offsetWidth, sq = w / 8;
-      var rect = bd.getBoundingClientRect();
-
-      var f1 = uci.charCodeAt(0) - 97, r1 = +uci[1] - 1;
-      var f2 = uci.charCodeAt(2) - 97, r2 = +uci[3] - 1;
-
-      var x1 = flipped ? (7 - f1) * sq + sq / 2 : f1 * sq + sq / 2;
-      var y1 = flipped ? r1 * sq + sq / 2 : (7 - r1) * sq + sq / 2;
-      var x2 = flipped ? (7 - f2) * sq + sq / 2 : f2 * sq + sq / 2;
-      var y2 = flipped ? r2 * sq + sq / 2 : (7 - r2) * sq + sq / 2;
-
-      var cx1 = rect.left + x1, cy1 = rect.top + y1;
-      var cx2 = rect.left + x2, cy2 = rect.top + y2;
-
-      // Find the piece element at the source square
-      var sqClass = 'square-' + (f1 + 1) + (r1 + 1);
-      var pieceEl = bd.querySelector('.piece.' + sqClass);
-      if (!pieceEl) pieceEl = document.elementFromPoint(cx1, cy1);
-      if (!pieceEl) return false;
-
-      var baseOpts = { bubbles: true, cancelable: true, button: 0, view: window };
-
-      // Pointer/mouse down on source
-      pieceEl.dispatchEvent(new PointerEvent('pointerdown', Object.assign({}, baseOpts, { clientX: cx1, clientY: cy1, pointerId: 1 })));
-      pieceEl.dispatchEvent(new MouseEvent('mousedown', Object.assign({}, baseOpts, { clientX: cx1, clientY: cy1 })));
-
-      // Small move to trigger drag
-      setTimeout(function() {
-        var mx = cx1 + (cx2 - cx1) * 0.5;
-        var my = cy1 + (cy2 - cy1) * 0.5;
-        pieceEl.dispatchEvent(new PointerEvent('pointermove', Object.assign({}, baseOpts, { clientX: mx, clientY: my, pointerId: 1 })));
-        pieceEl.dispatchEvent(new MouseEvent('mousemove', Object.assign({}, baseOpts, { clientX: mx, clientY: my })));
-
-        // Drop on destination
-        setTimeout(function() {
-          var destEl = document.elementFromPoint(cx2, cy2) || bd;
-          destEl.dispatchEvent(new PointerEvent('pointermove', Object.assign({}, baseOpts, { clientX: cx2, clientY: cy2, pointerId: 1 })));
-          destEl.dispatchEvent(new MouseEvent('mousemove', Object.assign({}, baseOpts, { clientX: cx2, clientY: cy2 })));
-          destEl.dispatchEvent(new PointerEvent('pointerup', Object.assign({}, baseOpts, { clientX: cx2, clientY: cy2, pointerId: 1 })));
-          destEl.dispatchEvent(new MouseEvent('mouseup', Object.assign({}, baseOpts, { clientX: cx2, clientY: cy2 })));
-
-          // Handle promotion
-          if (uci.length > 4) {
-            setTimeout(function() {
-              var promo = uci[4].toLowerCase();
-              var promoEl = document.querySelector('.promotion-piece.' + (myColor || 'w') + promo);
-              if (promoEl) promoEl.click();
-            }, 200);
-          }
-        }, 50);
-      }, 50);
-
-      return true;
-    } catch(e) { return false; }
-  }
-
-  // Method 3: Click-click (original)
-  function tryClickPlay(uci, bd) {
+  function getSquareCoords(uci, idx) {
+    // idx 0 = source, 1 = destination
+    var bd = getBoard();
+    if (!bd) return null;
     var flipped = bd.classList.contains('flipped') ? 1 : 0;
     var w = bd.offsetWidth, sq = w / 8;
     var rect = bd.getBoundingClientRect();
+    var f = uci.charCodeAt(idx * 2) - 97;
+    var r = +uci[idx * 2 + 1] - 1;
+    var x = flipped ? (7 - f) * sq + sq / 2 : f * sq + sq / 2;
+    var y = flipped ? r * sq + sq / 2 : (7 - r) * sq + sq / 2;
+    return { x: rect.left + x, y: rect.top + y, file: f, rank: r };
+  }
 
-    var f1 = uci.charCodeAt(0) - 97, r1 = +uci[1] - 1;
-    var f2 = uci.charCodeAt(2) - 97, r2 = +uci[3] - 1;
-
-    var x1 = flipped ? (7 - f1) * sq + sq / 2 : f1 * sq + sq / 2;
-    var y1 = flipped ? r1 * sq + sq / 2 : (7 - r1) * sq + sq / 2;
-    var x2 = flipped ? (7 - f2) * sq + sq / 2 : f2 * sq + sq / 2;
-    var y2 = flipped ? r2 * sq + sq / 2 : (7 - r2) * sq + sq / 2;
-
-    var cx1 = rect.left + x1, cy1 = rect.top + y1;
-    var cx2 = rect.left + x2, cy2 = rect.top + y2;
-
-    function tap(x, y) {
-      var opts = { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, view: window, pointerId: 1 };
-      var el = document.elementFromPoint(x, y) || bd;
-      el.dispatchEvent(new PointerEvent('pointerdown', opts));
-      el.dispatchEvent(new MouseEvent('mousedown', opts));
+  function clickAt(x, y) {
+    var el = document.elementFromPoint(x, y);
+    if (!el) return;
+    var opts = { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, view: window };
+    el.dispatchEvent(new PointerEvent('pointerdown', opts));
+    el.dispatchEvent(new MouseEvent('mousedown', opts));
+    setTimeout(function() {
       el.dispatchEvent(new PointerEvent('pointerup', opts));
       el.dispatchEvent(new MouseEvent('mouseup', opts));
       el.dispatchEvent(new MouseEvent('click', opts));
-    }
+    }, 30);
+  }
 
-    tap(cx1, cy1);
+  function playMove(uci, callback) {
+    if (!uci || uci.length < 4) { if (callback) callback(false); return; }
 
+    var bd = getBoard();
+    if (!bd) { if (callback) callback(false); return; }
+
+    playLock = true; // lock observer
+
+    var src = getSquareCoords(uci, 0);
+    var dst = getSquareCoords(uci, 1);
+    if (!src || !dst) { playLock = false; if (callback) callback(false); return; }
+
+    // Step 1: Click the source piece
+    clickAt(src.x, src.y);
+
+    // Step 2: Wait for chess.com to highlight valid moves, then click destination
     setTimeout(function() {
-      tap(cx2, cy2);
+      clickAt(dst.x, dst.y);
 
+      // Step 3: Handle promotion if needed
       if (uci.length > 4) {
         setTimeout(function() {
           var promo = uci[4].toLowerCase();
           var promoEl = document.querySelector('.promotion-piece.' + (myColor || 'w') + promo);
           if (promoEl) promoEl.click();
-        }, 200);
+          // Unlock after promotion
+          setTimeout(function() { playLock = false; if (callback) callback(true); }, 500);
+        }, 300);
+      } else {
+        // Unlock after move settles — give chess.com time to animate and show opponent's reply
+        setTimeout(function() { playLock = false; if (callback) callback(true); }, 1200);
       }
-    }, 200);
-  }
-
-  // Master play function — tries all methods
-  function playMove(uci) {
-    if (!uci || uci.length < 4) return;
-
-    var bd = getBoard();
-    if (!bd) return;
-
-    // Method 1: internal API
-    if (tryInternalAPI(uci)) return;
-
-    // Method 2: drag simulation
-    if (tryDragPlay(uci, bd)) return;
-
-    // Method 3: click-click fallback
-    tryClickPlay(uci, bd);
+    }, 250);
   }
 
   // ============ EVAL FORMATTING ============
@@ -722,34 +629,31 @@
     if (gen !== analysisGeneration) return;
     analyzing = false;
 
-    // Stop engine early if still running
     if (engine) engine.postMessage('stop');
 
     if (autoPlay && myColor) {
-      // Re-read board to verify it hasn't changed
       var freshFen = buildFen();
       var stm = freshFen ? freshFen.split(' ')[1] : null;
 
       if (freshFen === currentFen && stm === myColor) {
         $('_st').textContent = 'Playing...';
-        setTimeout(function() {
-          var checkFen = buildFen();
-          if (checkFen !== currentFen) {
-            $('_st').textContent = 'Board changed!';
-            pendingBestMove = null; clearArrow();
-            setTimeout(function() { checkAndAnalyze(); }, 200);
-            return;
+        clearArrow();
+        playMove(best, function(success) {
+          if (success) {
+            $('_st').textContent = 'Waiting for opponent…';
+            pendingBestMove = null;
+            // Don't re-analyze immediately — wait for the board to fully update
+            // The observer will pick up the opponent's move after playLock releases
+          } else {
+            $('_st').textContent = 'Move failed';
+            pendingBestMove = null;
           }
-          clearArrow();
-          playMove(best);
-          $('_st').textContent = 'Played ✓';
-          pendingBestMove = null;
-        }, 150);
+        });
         return;
       } else {
         $('_st').textContent = 'Board changed!';
         pendingBestMove = null; clearArrow();
-        setTimeout(function() { checkAndAnalyze(); }, 200);
+        setTimeout(function() { checkAndAnalyze(); }, 500);
         return;
       }
     }
@@ -823,63 +727,71 @@
 
   // ============ BOARD CHANGE DETECTION ============
 
+  // ============ BOARD CHANGE DETECTION ============
+
+  function handleBoardChange() {
+    // Don’t interfere while a move is being played
+    if (playLock) return;
+
+    updateColorBadge();
+
+    var freshFen = buildFen();
+    if (!freshFen) return;
+
+    // Double-check: read again after a pause to confirm stable
+    setTimeout(function() {
+      if (playLock) return;
+      var confirmFen = buildFen();
+      if (!confirmFen || confirmFen !== freshFen) return;
+
+      if (confirmFen === lastBoardFen) return;
+      lastBoardFen = confirmFen;
+      var stm = confirmFen.split(‘ ‘)[1];
+
+      if (analyzing && confirmFen !== currentFen) {
+        analysisGeneration++;
+        if (engine) engine.postMessage(‘stop’);
+        analyzing = false; pendingBestMove = null; clearArrow();
+        stableBestMove = ‘’; stableCount = 0;
+      }
+
+      if (myColor && stm === myColor) {
+        analyze(confirmFen);
+      } else if (myColor && stm !== myColor) {
+        clearArrow(); pendingBestMove = null;
+        $(‘_ev’).textContent = ‘’; $(‘_mv’).textContent = ‘’; $(‘_pv’).textContent = ‘’;
+        $(‘_st’).textContent = "Opponent’s turn…"; $(‘_ef’).style.width = ‘50%’;
+      } else {
+        analyze(confirmFen);
+      }
+    }, 200);
+  }
+
   var bd = getBoard();
   if (bd) {
     new MutationObserver(function() {
       clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(function() {
-        updateColorBadge();
-
-        // Wait for animations to settle — read twice with a gap
-        var freshFen = buildFen();
-        if (!freshFen) return; // board mid-animation (sanity check failed), wait for next mutation
-
-        // Confirm read is stable — read again after a short pause
-        setTimeout(function() {
-          var confirmFen = buildFen();
-          if (!confirmFen || confirmFen !== freshFen) return; // still changing, wait
-
-          if (confirmFen === lastBoardFen) return;
-          lastBoardFen = confirmFen;
-          var stm = confirmFen.split(' ')[1];
-
-          if (analyzing && confirmFen !== currentFen) {
-            analysisGeneration++;
-            if (engine) engine.postMessage('stop');
-            analyzing = false; pendingBestMove = null; clearArrow();
-            stableBestMove = ''; stableCount = 0;
-          }
-
-          if (myColor && stm === myColor) {
-            analyze(confirmFen);
-          } else if (myColor && stm !== myColor) {
-            clearArrow(); pendingBestMove = null;
-            $('_ev').textContent = ''; $('_mv').textContent = ''; $('_pv').textContent = '';
-            $('_st').textContent = "Opponent’s turn…"; $('_ef').style.width = '50%';
-          } else {
-            analyze(confirmFen);
-          }
-        }, 150); // 150ms settle time for animations
-      }, 500);
+      debounceTimer = setTimeout(handleBoardChange, 600);
     }).observe(bd, { childList: true, subtree: true, attributes: true });
   }
 
   // ============ SAFETY NET POLL ============
 
   setInterval(function() {
+    if (playLock) return;
     var freshFen = buildFen();
     if (!freshFen) return;
     if (freshFen !== lastBoardFen) {
       lastBoardFen = freshFen;
-      var stm = freshFen.split(' ')[1];
+      var stm = freshFen.split(‘ ‘)[1];
       if (myColor && stm === myColor && freshFen !== currentFen) {
-        if (analyzing) { analysisGeneration++; if (engine) engine.postMessage('stop'); analyzing = false; }
-        pendingBestMove = null; clearArrow(); stableBestMove = ''; stableCount = 0;
+        if (analyzing) { analysisGeneration++; if (engine) engine.postMessage(‘stop’); analyzing = false; }
+        pendingBestMove = null; clearArrow(); stableBestMove = ‘’; stableCount = 0;
         analyze(freshFen);
       } else if (myColor && stm !== myColor && analyzing) {
-        analysisGeneration++; if (engine) engine.postMessage('stop');
+        analysisGeneration++; if (engine) engine.postMessage(‘stop’);
         analyzing = false; pendingBestMove = null; clearArrow();
-        $('_st').textContent = "Opponent’s turn…";
+        $(‘_st’).textContent = "Opponent’s turn…";
       }
     }
     updateColorBadge();
